@@ -67,6 +67,7 @@ namespace TelemetryParser {
                 ReadResult read = await reader.ReadAsync();
                 ReadOnlySequence<byte> buffer = read.Buffer;
                 if (buffer.IsEmpty && read.IsCompleted) break;
+                long bufferOffset = 0;
 
                 foreach (ReadOnlyMemory<byte> segment in buffer)
                 {
@@ -74,28 +75,32 @@ namespace TelemetryParser {
                     ReadOnlySpan<byte> bytes = segment.Span;
                     Frame temp;
 
-                    temp.magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
-                    temp.type = Encoding.UTF8.GetString(bytes.Slice(offset, sizeof(char)))[0]; offset += sizeof(char);
-                    temp.payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
-                    temp.timestamp = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(offset, sizeof(Int64))); offset += sizeof(Int64);
-                    ReadOnlySpan<byte> payload = bytes.Slice(offset, temp.payloadLength); offset += temp.payloadLength;
-                    temp.crc32 = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, sizeof(UInt32))); offset += sizeof(UInt32);
-
-                    UInt32 tempCrc32 = Crc32.HashToUInt32(payload);
-
-                    if (temp.magic != 0xCAFE)
+                    do
                     {
-                        Console.WriteLine("Magic value mismatch!");
+                        temp.magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
+                        temp.type = Encoding.UTF8.GetString(bytes.Slice(offset, sizeof(char)))[0]; offset += sizeof(char);
+                        temp.payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
+                        temp.timestamp = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(offset, sizeof(Int64))); offset += sizeof(Int64);
+                        ReadOnlySpan<byte> payload = bytes.Slice(offset, temp.payloadLength); offset += temp.payloadLength;
+                        temp.crc32 = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, sizeof(UInt32))); offset += sizeof(UInt32);
+
+                        UInt32 tempCrc32 = Crc32.HashToUInt32(payload);
+
+                        if (temp.magic != 0xCAFE)
+                        {
+                            Console.WriteLine("Magic value mismatch!");
+                        }
+
+                        if (tempCrc32 != temp.crc32)
+                        {
+                            Console.WriteLine("CRC32 value mismatch!");
+                        }
                     }
+                    while (bytes.Length >= offset);
 
-                    if (tempCrc32 != temp.crc32)
-                    {
-                        Console.WriteLine("CRC32 value mismatch!");
-                    }
-
-
+                    bufferOffset += offset;
                 }
-                reader.AdvanceTo(buffer.End);
+                reader.AdvanceTo(buffer.GetPosition(bufferOffset));
             }
         }
 
@@ -120,7 +125,7 @@ namespace TelemetryParser {
             // crc 32 based on payload
             // should include errored magic and crc32s to handle error recovery
 
-            //GenerateFile("TestLog.txt");
+            GenerateFile("TestLog.txt");
 
             ParseFile("TestLog.txt");
         }
