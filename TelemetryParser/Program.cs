@@ -18,21 +18,31 @@ namespace TelemetryParser {
 
         struct Frame
         {
-            public UInt16 magic = 0xCAFE;
+            public ushort magic = 0xCAFE;
             public char type;
-            public UInt16 payloadLength;
-            public Int64 timestamp;
+            public ushort payloadLength;
+            public long timestamp;
             public byte[] payload;
-            public UInt32 crc32;
+            public uint crc32;
 
             public Frame() { }
-            public Frame(char type, Int64 timestamp, byte[] payload)
+            public Frame(char type, long timestamp, byte[] payload)
             {
                 this.type = type;
-                this.payloadLength = (UInt16)payload.Length;
+                this.payloadLength = (ushort)payload.Length;
                 this.timestamp = timestamp;
                 this.payload = payload;
                 this.crc32 = Crc32.HashToUInt32(payload);
+
+                // small error chance
+                if (random.Next(100) < 1)
+                {
+                    this.crc32++;
+                }
+                if (random.Next(100) < 1)
+                {
+                    this.magic++;
+                }
             }
         }
 
@@ -52,7 +62,7 @@ namespace TelemetryParser {
                 datetime = datetime.AddTicks(3);
 
                 bw.Write(frame.magic);
-                bw.Write(frame.type);
+                bw.Write((byte)frame.type);
                 bw.Write(frame.payloadLength);
                 bw.Write(frame.timestamp);
                 bw.Write(frame.payload);
@@ -60,14 +70,15 @@ namespace TelemetryParser {
             }
         }
 
-        static async ValueTask ReadDataAsync(PipeReader reader)
+        static async ValueTask<int> ReadDataAsync(PipeReader reader)
         {
             while (true)
             {
                 ReadResult read = await reader.ReadAsync();
                 ReadOnlySequence<byte> buffer = read.Buffer;
                 if (buffer.IsEmpty && read.IsCompleted) break;
-                long bufferOffset = 0;
+
+                ReadOnlySpan<byte> splitSegment = default;
 
                 foreach (ReadOnlyMemory<byte> segment in buffer)
                 {
@@ -77,39 +88,47 @@ namespace TelemetryParser {
 
                     do
                     {
-                        temp.magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
-                        temp.type = Encoding.UTF8.GetString(bytes.Slice(offset, sizeof(char)))[0]; offset += sizeof(char);
-                        temp.payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
-                        temp.timestamp = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(offset, sizeof(Int64))); offset += sizeof(Int64);
-                        ReadOnlySpan<byte> payload = bytes.Slice(offset, temp.payloadLength); offset += temp.payloadLength;
-                        temp.crc32 = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, sizeof(UInt32))); offset += sizeof(UInt32);
-
-                        UInt32 tempCrc32 = Crc32.HashToUInt32(payload);
-
-                        if (temp.magic != 0xCAFE)
+                        if (splitSegment.IsEmpty)
                         {
-                            Console.WriteLine("Magic value mismatch!");
+                            temp.magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(ushort))); offset += sizeof(ushort);
+                            temp.type = (char)bytes[offset++];
+                            temp.payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(ushort))); offset += sizeof(ushort);
+                            temp.timestamp = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(offset, sizeof(long))); offset += sizeof(long);
+                            ReadOnlySpan<byte> payload = bytes.Slice(offset, temp.payloadLength); offset += temp.payloadLength;
+                            temp.crc32 = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, sizeof(uint))); offset += sizeof(uint);
+
+                            uint tempCrc32 = Crc32.HashToUInt32(payload);
+
+                            if (temp.magic != 0xCAFE)
+                            {
+                                Console.WriteLine("Magic value mismatch!");
+                            }
+
+                            if (tempCrc32 != temp.crc32)
+                            {
+                                Console.WriteLine("CRC32 value mismatch!");
+                            }
+                        }
+                        else
+                        {
+
                         }
 
-                        if (tempCrc32 != temp.crc32)
-                        {
-                            Console.WriteLine("CRC32 value mismatch!");
-                        }
+                        
                     }
-                    while (bytes.Length >= offset);
-
-                    bufferOffset += offset;
+                    while (bytes.Length > offset);
                 }
-                reader.AdvanceTo(buffer.GetPosition(bufferOffset));
+                reader.AdvanceTo(buffer.End);
             }
+            return 0;
         }
 
-        static void ParseFile(string filepath)
+        static async ValueTask<int> ParseFile(string filepath)
         {
-            using var stream = File.Open(filepath, FileMode.Open, FileAccess.Read);
+            await using var stream = File.Open(filepath, FileMode.Open, FileAccess.Read);
             var pipeReader = PipeReader.Create(stream);
-            var read = ReadDataAsync(pipeReader);
-
+            var read = await ReadDataAsync(pipeReader);
+            return read;
         }
 
         static void Main(string[] args) {
@@ -126,8 +145,7 @@ namespace TelemetryParser {
             // should include errored magic and crc32s to handle error recovery
 
             GenerateFile("TestLog.txt");
-
-            ParseFile("TestLog.txt");
+            _ = ParseFile("TestLog.txt");
         }
     }
 }
