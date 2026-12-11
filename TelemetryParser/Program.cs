@@ -1,7 +1,9 @@
 ﻿using System;
-using System.IO.Hashing;
 using System.Text;
-using System.Timers;
+using System.IO.Hashing;
+using System.IO.Pipelines;
+using System.Buffers;
+using System.Buffers.Binary;
 
 namespace TelemetryParser {
     internal static class Program {
@@ -58,8 +60,50 @@ namespace TelemetryParser {
             }
         }
 
+        static async ValueTask ReadDataAsync(PipeReader reader)
+        {
+            while (true)
+            {
+                ReadResult read = await reader.ReadAsync();
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (buffer.IsEmpty && read.IsCompleted) break;
+
+                foreach (ReadOnlyMemory<byte> segment in buffer)
+                {
+                    int offset = 0;
+                    ReadOnlySpan<byte> bytes = segment.Span;
+                    Frame temp;
+
+                    temp.magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
+                    temp.type = Encoding.UTF8.GetString(bytes.Slice(offset, sizeof(char)))[0]; offset += sizeof(char);
+                    temp.payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, sizeof(UInt16))); offset += sizeof(UInt16);
+                    temp.timestamp = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(offset, sizeof(Int64))); offset += sizeof(Int64);
+                    ReadOnlySpan<byte> payload = bytes.Slice(offset, temp.payloadLength); offset += temp.payloadLength;
+                    temp.crc32 = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, sizeof(UInt32))); offset += sizeof(UInt32);
+
+                    UInt32 tempCrc32 = Crc32.HashToUInt32(payload);
+
+                    if (temp.magic != 0xCAFE)
+                    {
+                        Console.WriteLine("Magic value mismatch!");
+                    }
+
+                    if (tempCrc32 != temp.crc32)
+                    {
+                        Console.WriteLine("CRC32 value mismatch!");
+                    }
+
+
+                }
+                reader.AdvanceTo(buffer.End);
+            }
+        }
+
         static void ParseFile(string filepath)
         {
+            using var stream = File.Open(filepath, FileMode.Open, FileAccess.Read);
+            var pipeReader = PipeReader.Create(stream);
+            var read = ReadDataAsync(pipeReader);
 
         }
 
@@ -76,7 +120,9 @@ namespace TelemetryParser {
             // crc 32 based on payload
             // should include errored magic and crc32s to handle error recovery
 
-            GenerateFile("TestLog.txt");
+            //GenerateFile("TestLog.txt");
+
+            ParseFile("TestLog.txt");
         }
     }
 }
