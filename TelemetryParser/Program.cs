@@ -7,8 +7,8 @@ using System.Buffers.Binary;
 
 namespace TelemetryParser {
     internal static class Program {
-        private static Random random = new Random();
-        private static DateTime datetime = new DateTime();
+        private static readonly Random random = new();
+        private static DateTime datetime = new();
 
         public static char RandomType()
         {
