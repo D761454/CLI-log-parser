@@ -12,6 +12,9 @@ namespace TelemetryParser {
         private static readonly Random random = new();
         private static DateTime datetime = new();
 
+        private static long recordsRead;
+        private static long magicErrors;
+        private static long crcErrors;
         public static char RandomType()
         {
             const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -231,29 +234,43 @@ namespace TelemetryParser {
             return 0;
         }
 
-        static async ValueTask<int> ParseFile(string filepath)
+        private static async Task ParseFileAsync(string filepath)
         {
-            await using var stream = File.Open(filepath, FileMode.Open, FileAccess.Read);
-            var pipeReader = PipeReader.Create(stream);
-            var read = await ReadDataAsync(pipeReader);
-            return read;
+            await using var stream = new FileStream(
+                filepath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 64 * 1024,
+                options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            PipeReader pipeReader = PipeReader.Create(stream, new StreamPipeReaderOptions(
+                bufferSize: 64 * 1024,
+                minimumReadSize: 16 * 1024,
+                leaveOpen: true));
+
+            try
+            {
+                await ReadDataAsync(pipeReader);
+            }
+            finally
+            {
+                await pipeReader.CompleteAsync();
+            }
         }
 
-        static void Main(string[] args) {
-            Console.WriteLine("Hello, World!");
+        private static async Task<int> Main(string[] args)
+        {
+            // [Magic: 2 bytes (0xCAFE)] [RecordType: 1 byte] [PayloadLength: 2 bytes (uint16 LE)]
+            // [TimestampTicks: 8 bytes (int64 LE)] [Payload: N bytes] [CRC32: 4 bytes (uint32 LE)]
+            string filepath = args.Length > 0 ? args[0] : "TestLog.txt";
+            //if (args.Length == 0)
+            //{
+            //    GenerateFile(filepath);
+            //}
 
-            // [Magic: 2 bytes (0xCAFE)]
-            // [RecordType: 1 byte]
-            // [PayloadLength: 2 bytes (uint16 LE)]
-            // [TimestampTicks: 8 bytes (int64 LE)]
-            // [Payload: N bytes]
-            // [CRC32: 4 bytes (uint32 LE)]
-
-            // crc 32 based on payload
-            // should include errored magic and crc32s to handle error recovery
-
-            GenerateFile("TestLog.txt");
-            _ = ParseFile("TestLog.txt");
+            await ParseFileAsync(filepath);
+            Console.WriteLine($"Records parsed: {recordsRead}; bad magic: {magicErrors}; bad CRC32: {crcErrors}");
+            return magicErrors == 0 && crcErrors == 0 ? 0 : 1;
         }
     }
 }
