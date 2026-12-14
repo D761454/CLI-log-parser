@@ -91,6 +91,11 @@ namespace TelemetryParser {
             return table;
         }
 
+        /// <summary>
+        /// Calculates a crc32 value from a sequence rather than a span, allowing split payloads to have correct crc32 calulcation on parsing
+        /// </summary>
+        /// <param name="payload"></param>
+        /// <returns></returns>
         private static uint ComputeCrc32(in ReadOnlySequence<byte> payload)
         {
             uint crc = uint.MaxValue;
@@ -105,6 +110,15 @@ namespace TelemetryParser {
             return ~crc;
         }
 
+        /// <summary>
+        /// Advance over complete frames within the buffer, leaving partial frames for subsequent calls.
+        /// </summary>
+        /// <param name="buffer"></param>
+        /// <param name="consumed"></param>
+        /// <param name="parsed"></param>
+        /// <param name="badMagic"></param>
+        /// <param name="badCrc"></param>
+        /// <returns></returns>
         private static bool TryParseFrames(
             in ReadOnlySequence<byte> buffer,
             out SequencePosition consumed,
@@ -112,10 +126,10 @@ namespace TelemetryParser {
             ref long badMagic,
             ref long badCrc)
         {
-            var sequenceReader = new SequenceReader<byte>(buffer);
+            var sequenceReader = new SequenceReader<byte>(buffer); // allows reading across boundaries
             consumed = buffer.Start;
 
-            while (sequenceReader.Remaining >= sizeof(ushort) + sizeof(byte) + sizeof(ushort) + sizeof(long))
+            while (sequenceReader.Remaining >= sizeof(ushort) + sizeof(byte) + sizeof(ushort) + sizeof(long)) // if enough left for header
             {
                 if (!sequenceReader.TryReadLittleEndian(out short rawMagic) ||
                     !sequenceReader.TryRead(out byte type) ||
@@ -126,7 +140,7 @@ namespace TelemetryParser {
                 }
 
                 ushort payloadLength = unchecked((ushort)rawPayloadLength);
-                if (sequenceReader.Remaining < payloadLength + sizeof(uint))
+                if (sequenceReader.Remaining < payloadLength + sizeof(uint)) // if not holding payload + crc32, hold off
                 {
                     break;
                 }
@@ -150,9 +164,15 @@ namespace TelemetryParser {
                 consumed = sequenceReader.Position;
             }
 
-            return consumed.Equals(buffer.End);
+            return consumed.Equals(buffer.End); // returns false if trailing frame
         }
 
+        /// <summary>
+        /// Repeatedly gets available bytes from the pipe and passes them to TryParseFrames
+        /// </summary>
+        /// <param name="reader"></param>
+        /// <returns></returns>
+        /// <exception cref="InvalidDataException"></exception>
         private static async ValueTask ReadDataAsync(PipeReader reader)
         {
             while (true)
@@ -172,9 +192,16 @@ namespace TelemetryParser {
                 }
 
                 reader.AdvanceTo(consumed, buffer.End);
+
+                // if a read is incomplete, its bytes are included in the next read
             }
         }
 
+        /// <summary>
+        /// Opens up a file, wrapping it within a pipe reader and asynchronously reads its data.
+        /// </summary>
+        /// <param name="filepath"></param>
+        /// <returns></returns>
         private static async Task ParseFileAsync(string filepath)
         {
             await using var stream = new FileStream(
@@ -189,6 +216,7 @@ namespace TelemetryParser {
                 minimumReadSize: 16 * 1024,
                 leaveOpen: true));
 
+            // try/finally ensures completeasync is awaited even on throw
             try
             {
                 await ReadDataAsync(pipeReader);
